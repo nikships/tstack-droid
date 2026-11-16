@@ -1,50 +1,79 @@
 ---
 name: file-pr
-description: File a concise pull request. Use when the user asks to file, open, or create a PR.
+description: Open or update a concise pull request that leads with the problem. Use when asked to file, open, or create a PR.
+compatibility: droid
 ---
 
 # File PR
 
-Before filing, check whether a PR for this branch already exists. Review the
-diff locally against the base branch (usually `origin/main`) to make sure its
-contents match the goal.
+Before filing, inspect `git remote -v` and check whether a PR already exists
+for the current branch (`gh pr list --head <branch> --repo <owner>/<repo>`).
+When `origin` is a fork, pass `--repo <owner>/<repo>` on every `gh pr` command
+so you target `origin` rather than an upstream parent repository. Review the
+diff locally against the fetched base branch (honoring
+`.droid-office/floor-branch.json` when present in Droid Office, otherwise
+`origin/main` or `origin/HEAD`) to confirm every file matches the goal.
 
-PR titles usually become commit messages, so follow the repository's title
-conventions. Look at recently merged PRs and Git history for examples. Prefer a
-concise, human-readable title that explains why the change matters:
+## Title
 
-BAD
-
-> ❌ perf(server): negotiate permessage-deflate on the websocket
-
-GOOD
-
-> ✅ perf(server): cut websocket frame size by 70%+ with gzipping
-
-Open the description with a simple explanation of the problem based on the
-user's original prompt, then briefly explain the solution. Do not lead with an
-implementation inventory:
+PR titles become squash commit subjects, so match the repository's commit and
+PR title conventions (inspect `git log --oneline -10` and recent merged PRs).
+Write a short, concrete title that states why the change matters:
 
 BAD
 
-> ❌ Removed implicit workspace carry-over from every "new thread" entry point (cmd+n / cmd+shift+o, sidebar v1/v2 buttons, command palette). New threads inherit only the project from context; branch, worktree, and env mode always come from the configured defaults. Deleted buildContextualThreadOptions, startNewThreadInProjectFromContext, and the v1 sidebar's seed-context machinery.
+> perf(server): negotiate permessage-deflate on the websocket
 
 GOOD
 
-> ✅ My "new worktree" default was ignored when starting new threads on existing worktrees. Super unintuitive. Now your preferences always apply.
+> perf(server): cut websocket frame size by 70%+ with gzipping
 
-End the description with the public model name and harness that made the
-changes, for example `Created with <model> in <harness>.` Include subagent
-models that wrote part of the change. Use the model name the harness reports.
-If model identity is unavailable, name the harness without guessing a model.
+## Description
 
-Before submission, check the title, description, quotes, and attachments for
-secrets and private details.
+Open with a plain-spoken statement of the problem grounded in the user's
+prompt, followed by a brief summary of the fix and how you verified it. Skip
+file-by-file implementation inventories:
 
-Open a real PR rather than a draft so review bots run. If `gh pr create` fails
-because the GraphQL rate limit is used up, open it through REST with
-`gh api repos/<owner>/<repo>/pulls -f title=... -f head=... -f base=... -F body=@<file>`. If the user also asked
-to babysit it, continue with the `babysit-pr` skill.
+BAD
 
-Do not post a follow-up PR comment unless it serves the user's request. When a
-comment is needed, use the `leaving-pr-comments` skill.
+> Removed implicit workspace carry-over from every "new thread" entry point (cmd+n / cmd+shift+o, sidebar v1/v2 buttons, command palette). New threads inherit only the project from context; branch, worktree, and env mode always come from the configured defaults. Deleted buildContextualThreadOptions, startNewThreadInProjectFromContext, and the v1 sidebar's seed-context machinery.
+
+GOOD
+
+> My "new worktree" default was ignored when starting new threads on existing worktrees. Super unintuitive. Now your preferences always apply.
+
+End the description with the verified public model name and harness:
+
+- In Droid Office (`DROID_OFFICE_WORKER_ID` is set):
+  `Created with <model> in Droid Office.`
+- Outside Droid Office:
+  `Created with <model> in Factory Droid.`
+
+Include any subagent models that authored code in the branch. Use only model
+names verified from Droid's runtime context or `team_models`; if model identity
+is unavailable, write `Created in Droid Office.` or `Created in Factory Droid.`
+without guessing.
+
+## Filing
+
+1. Scan the title, body, quoted output, and attachments for secrets, tokens,
+   private hostnames, and personal data.
+2. Write the PR description to a temporary file (`mktemp`) and pass
+   `--body-file <file>` to `gh pr create` or `gh pr edit`, then remove the
+   temporary file.
+3. Open a ready PR (not a draft) so CI and review bots start immediately:
+   ```bash
+   gh pr create --repo <owner>/<repo> --base <base> --title "<title>" --body-file <file>
+   ```
+   In Droid Office, an authorized subagent with a pushed branch can also call
+   `team_pr` (and include `prUrl` in `team_report`).
+4. If `gh pr create` fails because GitHub's GraphQL rate limit is exhausted,
+   file via REST instead:
+   ```bash
+   gh api repos/<owner>/<repo>/pulls -f title="<title>" -f head="<branch>" -f base="<base>" -F body=@<file>
+   ```
+
+Skip follow-up PR comments unless the user's request calls for one; when
+posting a comment, format it with
+[leaving-pr-comments](../leaving-pr-comments/SKILL.md). If the user also asked
+to watch or land the PR, continue with [babysit-pr](../babysit-pr/SKILL.md).

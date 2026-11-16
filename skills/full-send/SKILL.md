@@ -1,123 +1,144 @@
 ---
 name: full-send
-description: Trigger this if the user says 'full send'.
+description: Drive a change autonomously end-to-end through proof, Sol review, PR filing, CI/bot babysitting, and merge. Trigger only when the user explicitly says "full send".
+compatibility: droid
 ---
 
 # Full Send
 
-If the user triggered this, it's because they are not watching this thread, and
-they want you to complete the work end-to-end autonomously. Your updates and
-your final message go unread until long after you stop. You own the work from
-its current state to a merged PR.
+When the user says "full send", they are walking away from this session and
+handing you end-to-end ownership from the current state all the way to a merged
+pull request. Your intermediate messages go unread until long after you finish.
 
-If the user did not explicitly request "full send" in some clear way, do not
-assume full autonomy. If they did, everything below applies.
+Require an explicit "full send" request before assuming this autonomy. Once
+given, the user grants permission for this task to:
 
-The user grants you permission to:
-
-- Merge the PR once the merge gate passes.
-- Force-push the PR's own branch with `--force-with-lease` after a rebase.
-- Use the test methods that Proof needs, without asking first.
+- Merge the PR as soon as the merge gate passes on the latest head.
+- Update this PR's own branch with `--force-with-lease` after a rebase.
+- Run the runtime and UI verification methods that Proof needs without asking
+  first.
 
 ## Testing permission
 
-A "full send" request is the permission. If a project file or other
-instruction says to ask before a test method, or to leave testing to the
-user, this request replaces that rule for this task.
+An explicit "full send" request overrides project instructions that say to ask
+before running a test surface or to leave verification to the user. That
+includes browser automation (`browse`, `agent-browser`), desktop or terminal
+automation (`droid-control`, `agent-desktop-macos`), isolated app clones
+(`office-clone`, `verify-droid-office`), simulators and devices, local dev
+servers, and screenshots. Pick the method that produces direct proof and record
+it in your final report.
 
-That includes ask-first rules for computer use, browser automation,
-simulators and devices, running the app or a dev server, screenshots, and
-visual checks. Use the method that gives direct proof. List it in the
-report.
-
-Rules about how to test still apply. Follow rules that name the correct
-command, fixture, or check. This permission only removes the ask-first or
-leave-it-to-the-user step. If a preferred method cannot prove the change,
-use a gated method under this permission.
-
-It covers only the tests needed for this task. It does not add permission
-for the steps under "Asking the user", such as production changes or data
-deletion. It also does not bypass a harness or system approval prompt if
-one appears.
+Repository rules about *how* to test still apply in full (exact commands,
+isolated clones instead of touching live production ports, signed builds, and
+fixtures). This grant covers only verification for this task; it never
+authorizes destructive or external actions listed under "Asking the user", and
+it never bypasses an OS or Droid permission prompt at the desk.
 
 ## Steps
 
-1. **Finish the change.** Complete the goal from the user's request with the
-   smallest change that works. Fix the case that happened, not every case
-   that could. If you are on the default branch, create a branch first.
-2. **Prove it.** Get proof for every change you made. See "Proof".
-3. **Get feedback.** Use the `sol-loop` skill to verify changes.
-4. **File the PR** with the `file-pr` skill. Rebase onto the latest default
-   branch first. Add one short line to the description that says how you proved
-   the change.
-5. **Babysit the PR** with the `babysit-pr` skill. Fix real findings and CI
-   failures. Get proof for each fix before you push it.
-6. **Merge** when the merge gate passes.
-7. **Report** in your final message: the PR link, the merge commit, your proof,
-   and each decision you made for the user.
+1. **Finish the change.** Complete the user's goal with the smallest change that
+   solves the reported case. Leave unrelated uncommitted files untouched.
+   - In Droid Office, read `.droid-office/floor-branch.json` when present: stay
+     on your assigned worktree's task branch, or if you are on a shared checkout
+     on the floor branch, `git fetch origin` and create a task branch from
+     `origin/<floor>`.
+   - Outside Droid Office, if you are on the default branch, branch from a
+     freshly fetched `origin/<default-branch>` first.
+2. **Prove it.** Collect direct proof covering every change in the diff (see
+   "Proof").
+3. **Review with Sol.** Run [sol-loop](../sol-loop/SKILL.md) and resolve real
+   findings (Note: if you are a Droid Office subagent and cannot hire a Sol
+   reviewer yourself, note that in your `team_report` so your lead can run it,
+   or run local `/review`-grade self-audit and repository checks before
+   proceeding).
+4. **File the PR** with [file-pr](../file-pr/SKILL.md) (`--body-file`, passing
+   `--repo <owner>/<repo>` on forks). Rebase onto the latest base branch first
+   and include a concise proof summary in the PR description.
+5. **Babysit the PR** with [babysit-pr](../babysit-pr/SKILL.md). Launch
+   `pr-wait` via `Execute` with `fireAndForget: true` (Droid Office subagents:
+   call `team_report` with `progress: true` before ending your turn while
+   `pr-wait` runs). Re-prove every fix locally before pushing.
+6. **Merge** once the merge gate passes on the latest commit.
+7. **Clean up and report.** Stop any still-running background `pr-wait`
+   (`TaskStop` or `kill <pid>`). In Droid Office, if you switched a shared
+   floor checkout onto a task branch, return it with
+   `git fetch origin && git switch <floor>` (stay on your task branch inside a
+   worktree); if you are a subagent, call `team_report` with `prUrl` and
+   `mergeCommit` in `result.artifacts`. End with the PR link, merge commit SHA,
+   proof summary, and every decision you made on the user's behalf.
 
-Stay active from step 1 to step 7. If you end your turn while checks or bots are
-pending, the work stops, because nobody will prompt you again. Wait with the
-watcher from `babysit-pr`, so something wakes you when the PR changes. In T3
-Code that is `watch_pull_request`. If you stop before the merge, call
-`unwatch_pull_request` first.
+Stay active across steps 1 through 7: whenever CI or review bots are pending,
+keep a background `pr-wait` (`fireAndForget: true`) running before ending your
+turn so its exit wakes your session automatically.
 
 ## Proof
 
-Proof is evidence you observed yourself in this session: command output, a
-reproduction, a screenshot. Use the most direct proof the change allows:
+Proof is evidence you observed yourself in this session, never an assumption:
 
-- Reproduce the original failure, apply the fix, then watch the same
-  reproduction pass.
-- Run the checks that the repo's CI runs (typecheck, lint, tests).
-- Add one focused test that fails without the fix, when the behavior has none
-  and the repo has a test setup.
-- For UI and runtime behavior, run the app and look at the change. Green mocked
-  tests do not prove that the user experience works. Attach screenshots to the
-  PR when they help and you have a way to upload them.
+- Reproduce the original failure when applicable, apply the fix, and confirm the
+  exact reproduction passes.
+- Run the repository's full CI gate locally (install, lint, typecheck, tests).
+- Add a focused regression test that fails without the fix whenever the touched
+  area has a test harness and lacks coverage for the bug.
+- Exercise UI and runtime behavior against the running app rather than relying
+  on mocked unit tests alone. Upload visual proof (`github-image-upload` /
+  `gh image`) to the PR when helpful, and in Droid Office share reviewable
+  visual artifacts on the floor Whiteboard (`whiteboard_card`) when relevant.
 
-When you cannot find a way to prove a change, you do not have full confidence.
-Ask the user.
+If you cannot prove a change works, stop before merging and ask the user.
 
 ## Merge gate
 
-Full confidence means all of these are true on the latest commit:
+Merge only when every condition below holds on the latest commit SHA:
 
-- Your proof covers every change in the diff.
-- Required checks are green.
-- Review bots have finished, and each finding is fixed or dismissed with a
-  written reason.
-- No human review still requests changes.
-- The branch is up to date with the default branch, and GitHub reports it as
-  mergeable.
+- Your proof covers the final diff.
+- Every required check (and every non-advisory CI check when none are marked
+  required) is green on the current head.
+- Active gating review bots (Greptile, Macroscope, Factory Droid) have finished
+  on the current head, and every finding is fixed or answered and resolved via
+  [leaving-pr-comments](../leaving-pr-comments/SKILL.md).
+- Zero human reviews still request changes.
+- `git fetch origin` confirms the branch is up to date with its base and GitHub
+  reports it mergeable (neither `BEHIND` nor `DIRTY`, with no overlapping base
+  commits landed since the green run).
 
-Merge with the method the repo uses. Check the allowed methods and recent merged
-PRs. If the repo uses a merge queue or auto-merge, stay until GitHub reports the
-PR as merged. Merge through branch protection as configured. Never use `--admin`
-or other bypasses. You can ignore automated reviews that request "needs human
-review" if you have high confidence in your changes.
+Inspect the repository's allowed merge methods (`gh repo view --json mergeCommitAllowed,squashMergeAllowed,rebaseMergeAllowed`)
+and recent `git log --oneline` history, then merge with explicit method and SHA
+guard:
+
+```bash
+gh pr merge <n> <--squash|--merge|--rebase> --delete-branch --match-head-commit <sha> --repo <owner>/<repo>
+```
+
+When the repository uses auto-merge or a merge queue, keep watching with
+`pr-wait` until GitHub reports `MERGED`. Never pass `--admin` or bypass branch
+protection. Automated reviews that only flag "needs human review" without a
+required-review branch rule do not block merging when confidence is high.
 
 ## Asking the user
 
-A question in a normal message goes unseen, and the thread looks done. To ask
-the user something, use the harness's question tool so the thread shows that
-it is waiting: `AskUserQuestion` in Claude Code, `request_user_input` in Codex,
-or the question tool your harness has. Put all the context in the question:
-the PR link, what blocks you, and the options with your recommendation first.
+Plain text questions look like a finished turn and go unread. Surface blocking
+questions through the active Droid surface:
 
-Ask only when you cannot continue alone:
+- **Independent Droid Office workers & standalone Droid sessions**: emit a brief
+  context note, then call `AskUser` with a focused questionnaire (PR link,
+  concrete blocker, and 2-4 options with your recommended choice first; in Droid
+  Office this appears at the desk, on `/dashboard`, and in the Android Asks
+  inbox).
+- **Droid Office subagents**: call `team_report` with `question: true` and
+  ordered `options`, then end your turn.
+- **Headless `droid exec` (no interactive prompt)**: take the safe path — leave
+  the PR open and unmerged, and put the question first in your final output.
+
+Ask only when genuinely blocked:
 
 - You cannot prove the change.
-- The merge gate cannot pass, and you cannot fix that yourself.
-- The next step is outside the grant above: deleting data, touching production,
-  changing things outside the repo, closing a PR, or force-pushing any other
-  branch.
-- The goal is ambiguous in a way that changes the result.
-- Another PR makes this one obsolete.
+- The merge gate cannot pass without human action.
+- Continuing requires an out-of-grant action: deleting data, touching
+  production, modifying external state outside the repository, closing an
+  existing PR, or force-pushing another branch.
+- Product intent is ambiguous in a way that changes user-visible behavior.
+- Another PR supersedes this one.
 
-Decide everything else yourself with sensible defaults, and list those decisions
-in the report.
-
-If no question tool is available, or the tool returns no answer, take the safe
-path: leave the PR open and unmerged, and start your final message with the
-question.
+Make every other engineering call yourself with sensible defaults and list those
+decisions in your final report.

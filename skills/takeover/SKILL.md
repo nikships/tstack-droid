@@ -1,42 +1,74 @@
 ---
 name: takeover
-description: Take over existing work. Use when the user asks to take over a PR, branch, or agent thread, or requests a takeover.
+description: Finish someone else's pull request, branch, or agent session while preserving contributor credit. Use when asked to take over existing work.
+compatibility: droid
 ---
 
 # Takeover
 
-Take responsibility for finishing the original goal while preserving the
-original contributors' credit. Do not defend an implementation just because
-another agent already built it.
+Take ownership of finishing the original goal while preserving every original
+contributor's credit. Evaluate inherited code critically instead of defending
+mistakes just because another person or agent wrote it first.
 
-Read the source PR, branch, or thread, including review findings and the user's
-later corrections. Resolve the handoff to the actual code and current head,
-and account for uncommitted work. Treat the handoff as context, not proof.
+## 1. Reconstruct the handoff
 
-For a replacement PR, import the original commits onto a new branch and add
-your fixes separately. Honor an explicitly requested in-place or stacked
-continuation instead. Do not overwrite unrelated work or change the original
-PR without authorization.
+Locate and inspect the full context before editing:
 
-Preserve Git authorship and existing co-author trailers. Credit the original
-contributors in the PR description and link the original PR when there is one.
-If the work will be squashed, preserve human author/co-author credit in the
-merge commit too, using verified identities rather than guessed emails. Model
-attribution is not a substitute for contributor credit.
+- **Pull request or branch**: read the PR description, commits, full diff,
+  inline review threads, CI failures, and the user's later steering
+  (`gh pr view`, `gh api`). Check `git remote -v` and pass `--repo <owner>/<repo>`
+  on forks.
+- **Droid Office worker or subagent**:
+  - Subagent or dismissed subagent: read `worker_log`, `worker_diff`, and
+    `team_report_get`. Branch from its committed state via
+    `team_hire(from: "worker:<name>")` when delegating, or inspect its worktree
+    path directly to account for any uncommitted files.
+  - Independent floor worker: read its state with `visit_look` (or
+    `office_look` and `office_worker_thread` from Mission Control).
+- **Standalone Droid session**: find and inspect prior session history with
+  `droid search "<query>" --json` (or fork interactively with
+  `droid --fork <session-id>`).
 
-Use `modernize` to update the continuation against its intended base and
-current architecture. Rework what is necessary to finish the same goal, not
-unrelated features. Simplify the implementation without dropping intended
-behavior or surfaces. Recheck the source PR too: it may have improved while
-you were working.
+Resolve the handoff to exact commits, branches, and any uncommitted work. Treat
+prior status reports as context to verify, never as proof.
 
-Independently verify the original failure and realistic workflows, following
-repository guidance and permissions. Green mocked tests do not prove the user
-experience works. State what remains unverified.
+## 2. Continuation branch and contributor credit
 
-When the requested finish includes a PR, use `file-pr` to file or update it,
-then `babysit-pr` rather than stopping at creation. Use `leaving-pr-comments`
-for replies. Merge or close the original PR only when authorized.
+- **Replacement PR**: cherry-pick or branch from the original commits onto a
+  fresh branch (in a clean worktree when the current checkout is shared or
+  dirty) and add your fixes as separate commits. Switch to in-place or stacked
+  updates only when the user explicitly asked for them. Leave the source PR and
+  unrelated files untouched unless authorized.
+- **Credit**: preserve original Git commit authors and existing `Co-Authored-By:`
+  trailers. Credit original contributors and link the source PR in the PR
+  description. When a repo squash-merges, carry verified human `Co-Authored-By:`
+  trailers into the squash commit message using real identities from Git
+  history, never guessed emails. Model attribution (`Created with ...`) is
+  separate from and never replaces human contributor credit.
 
-Report what you inherited, what you changed, how you verified it, how credit
-was preserved, and any remaining decision.
+## 3. Modernize, simplify, and prove
+
+Run [modernize](../modernize/SKILL.md) to align the branch with the current base
+branch and architecture. Rework whatever is needed to satisfy the original goal
+cleanly, cutting accidental complexity without dropping intended behavior.
+Re-check the source PR before shipping in case new commits or review notes
+landed while you worked.
+
+Verify the fix directly: reproduce the original bug when applicable, run the
+repository's CI gates (lint, typecheck, tests), and exercise real UI or runtime
+paths rather than trusting mocked tests alone. State explicitly anything you
+could not verify.
+
+## 4. Ship and report
+
+When the requested finish includes a PR:
+
+1. File or update it with [file-pr](../file-pr/SKILL.md) (`--body-file`).
+2. Watch CI and review bots through [babysit-pr](../babysit-pr/SKILL.md) rather
+   than stopping at PR creation.
+3. Format any PR comments or thread replies with
+   [leaving-pr-comments](../leaving-pr-comments/SKILL.md).
+4. Merge or close the superseded PR only when explicitly authorized.
+
+Finish by reporting what you inherited, what you changed, how you proved it,
+how contributor credit was preserved, and any remaining decision for the user.

@@ -1,46 +1,40 @@
 #!/usr/bin/env python3
-"""pr-wait: watch one GitHub pull request and print one line per real event.
+"""pr-wait: watch one GitHub pull request and exit when action is needed or ready.
 
-  pr-wait <pr> [--repo owner/name] [--until green|ready|any-change] [--interval 20]
+  pr-wait <pr> [--repo owner/name] [--until green|ready|any-change] [--interval 20] [--bot-grace 180]
 
 <pr> is a PR number or PR URL. Without --repo, the repo comes from the URL or
-from the current checkout. Stdout carries only events, one line each, so a
-monitor (Claude Code's Monitor tool) wakes the agent once per real event.
-Progress and errors that do not end the run go to stderr.
+from the current checkout's `origin` remote (falling back to `gh repo view`).
+Stdout carries only concise event and terminal summary lines so Factory Droid's
+`Execute(fireAndForget=True)` delivers clean wake output on process exit.
+Transient diagnostics go to stderr.
 
 --until
-  green       required checks passed on the current head (every CI check when
-              the base branch requires none)
-  ready      green, Greptile or Macroscope reviewed the current head, and no
-              review thread is unresolved (default)
-  any-change  stop after the first poll that prints an event
+  green       required checks passed on the current head (every non-advisory CI
+              check when the base branch requires none)
+  ready       green, active gating review bots (Greptile, Macroscope, Factory
+              Droid) finished on the current head when the repo uses them, no
+              human review requests changes on the current head, no review
+              thread is unresolved, and the branch is not BEHIND or DIRTY
+              (default)
+  any-change  stop after the first poll that records a new event
 
 Exit codes
   0  the --until condition is met, or the PR merged
   1  the condition cannot be met without action: a required check failed, the
-     branch conflicts with its base, the PR closed, `ready` is blocked by
-     unresolved threads or a BEHIND branch, or GitHub stayed unreachable
+     branch conflicts with its base (DIRTY), the PR closed, `ready` is blocked
+     by unresolved threads, human changes requested on the current head, or a
+     BEHIND branch, or GitHub stayed unreachable
   2  bad arguments, unknown PR, or another pr-wait already watches this PR
 
-Events
-  - a required check failed (name and link)
-  - all checks finished on the head (one summary line)
-  - a new comment, review, thread, or thread reply from someone other than the
-    PR author or the gh user
-  - Greptile, Macroscope, or CodeRabbit finished on the head, or a Greptile or
-    Macroscope summary changed after that
-  - the base branch moved and the new commits touch files in this PR
-  - merge state became BEHIND or DIRTY
-  - the PR merged or closed
+CodeRabbit is advisory: pr-wait reports it without blocking readiness. Comment
+edits are ignored, and top-level comments from CI/deploy bots (github-actions,
+Vercel, Netlify, Railway, Cloudflare) are skipped because checks carry that
+signal.
 
-CodeRabbit is advisory: pr-wait reports it but never waits for it. Comment
-edits are never events, and top-level comments from CI and deploy bots
-(github-actions, Vercel) are skipped, because checks already carry that news.
-
-State lives in ~/.local/state/pr-wait/. A lock makes a second watcher for the
-same PR exit at once. A state file lets a restarted watcher report what arrived
-while no watcher ran. The first run for a PR records what already exists and
-reports only what comes after.
+State lives in ~/.local/state/pr-wait/. A per-PR flock prevents duplicate
+watchers, and persisted state ensures restarts report events that arrived
+between runs without replaying old history.
 """
 
 from __future__ import annotations
@@ -59,7 +53,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any, NoReturn
 
-GATING_BOTS = ("greptile", "macroscope")
+GATING_BOTS = ("greptile", "macroscope", "factory-droid")
 ADVISORY_BOTS = ("coderabbit",)
 # CI and deploy bots report through checks. Their PR comments are status reports.
 STATUS_BOTS = ("github-actions", "vercel", "netlify", "railway", "cloudflare")
@@ -83,7 +77,7 @@ query($owner: String!, $name: String!, $number: Int!) {
   viewer { login }
   repository(owner: $owner, name: $name) {
     pullRequest(number: $number) {
-      url state headRefOid baseRefName mergeStateStatus
+      url state headRefOid baseRefName mergeStateStatus reviewDecision
       author { login }
       baseRef { target { oid } }
       comments(last: 100) { nodes { id url body author { login __typename } } }
@@ -95,6 +89,19 @@ query($owner: String!, $name: String!, $number: Int!) {
           isResolved path line
           comments(first: 100) { nodes { id url body author { login __typename } } }
         }
+      }
+    }
+  }
+}
+"""
+
+RECENT_BOTS_QUERY = """
+query($owner: String!, $name: String!) {
+  repository(owner: $owner, name: $name) {
+    pullRequests(last: 5, orderBy: {field: UPDATED_AT, direction: DESC}) {
+      nodes {
+        comments(last: 30) { nodes { author { login } } }
+        reviews(last: 30) { nodes { author { login } } }
       }
     }
   }
@@ -115,7 +122,7 @@ def log(message: str) -> None:
 
 
 def fail(message: str, code: int = 2) -> NoReturn:
-    # Fatal messages go to stdout so a monitor shows the agent why it stopped.
+    # Fatal messages go to stdout so background job output shows why it stopped.
     print(f"pr-wait: {message}", flush=True)
     sys.exit(code)
 
@@ -124,7 +131,7 @@ def gh(args: list[str], allow: tuple[int, ...] = (0,)) -> subprocess.CompletedPr
     """Run gh. Retries transient failures (HTTP 5xx or 429, network) with backoff."""
     delay = 2
     for attempt in range(5):
-        proc = subprocess.run(["gh", *args], capture_output=True, text=True)
+        proc = subprocess.run(["gh", *args], check=False, capture_output=True, text=True)
         transient = proc.returncode != 0 and bool(TRANSIENT.search(proc.stderr))
         if not transient and proc.returncode in allow:
             return proc
@@ -140,6 +147,16 @@ def gh(args: list[str], allow: tuple[int, ...] = (0,)) -> subprocess.CompletedPr
 
 def gh_lines(args: list[str]) -> list[str]:
     return [line for line in gh(args).stdout.splitlines() if line]
+
+
+def origin_repo() -> str | None:
+    """Prefer the local `origin` remote on forks before `gh repo view`."""
+    proc = subprocess.run(["git", "remote", "get-url", "origin"], check=False, capture_output=True, text=True)
+    if proc.returncode != 0:
+        return None
+    raw = proc.stdout.strip()
+    match = re.search(r"github\.com[:/]([^/\s]+/[^/\s]+?)(?:\.git)?$", raw)
+    return match.group(1) if match else None
 
 
 def bot_name(text: str | None) -> str | None:
@@ -190,6 +207,8 @@ def parse_target(raw: str | None, repo: str | None) -> tuple[str, int]:
     if pr <= 0:
         fail(f"'{raw}' is not a valid PR number")
     if not repo:
+        repo = origin_repo()
+    if not repo:
         try:
             repo = gh(["repo", "view", "--json", "nameWithOwner", "--jq", ".nameWithOwner"]).stdout.strip()
         except GhError as error:
@@ -204,24 +223,23 @@ def parse_target(raw: str | None, repo: str | None) -> tuple[str, int]:
     return repo, pr
 
 
-def lock(repo: str, pr: int) -> Any:
-    """Hold a per-PR lock for the life of the process. The OS drops it on exit."""
+def lock(repo: str, pr: int) -> int:
+    """Hold a per-PR lock fd for the life of the process. The OS drops it on exit."""
     STATE_DIR.mkdir(parents=True, exist_ok=True)
-    handle = open(STATE_DIR / f"{repo.replace('/', '__')}__{pr}.lock", "a+")
+    lock_path = STATE_DIR / f"{repo.replace('/', '__')}__{pr}.lock"
+    fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
     try:
-        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
-        handle.seek(0)
-        pid = handle.read().strip() or "unknown"
+        pid = os.pread(fd, 64, 0).decode(errors="replace").strip() or "unknown"
+        os.close(fd)
         fail(
             f"pid {pid} already watches {repo}#{pr}, so this watcher exits to avoid "
-            f"duplicate events. If no events reach you from it, run `kill {pid}` and start again."
+            f"duplicate events. Stop it first (`kill {pid}` or `TaskStop`) before starting another."
         )
-    handle.seek(0)
-    handle.truncate()
-    handle.write(str(os.getpid()))
-    handle.flush()
-    return handle
+    os.ftruncate(fd, 0)
+    os.pwrite(fd, f"{os.getpid()}\n".encode(), 0)
+    return fd
 
 
 def required_checks(repo: str, base: str) -> set[str]:
@@ -246,18 +264,22 @@ def required_checks(repo: str, base: str) -> set[str]:
 
 
 class Watcher:
-    def __init__(self, repo: str, pr: int, until: str, interval: int) -> None:
+    def __init__(self, repo: str, pr: int, until: str, interval: int, bot_grace: int) -> None:
         self.repo, self.pr, self.until, self.interval = repo, pr, until, interval
+        self.bot_grace = max(bot_grace, 0)
         self.owner, self.name = repo.split("/")
         self.path = STATE_DIR / f"{repo.replace('/', '__')}__{pr}.json"
         state = self.load()
-        # First run for this PR: record what exists and report nothing.
+        # First run for this PR: record what exists and report only new stream events,
+        # while still honoring terminal exit conditions (`ready`, `green`, blockers).
         self.baseline = state is None
         self.state: Json = state or {"reported": [], "summaries": {}, "base_oid": None, "merge_state": None}
         self.reported: set[str] = set(self.state["reported"])
         self.printed: set[str] = set()
         self.events = 0
         self.required: set[str] | None = None
+        self.repo_has_gating_bot: bool | None = None
+        self.green_since: tuple[str, float] | None = None
         self.prev_snapshot: list[tuple[str, str]] | None = None
         self.pr_files: dict[str, set[str]] = {}
 
@@ -301,7 +323,10 @@ class Watcher:
             "-f", f"owner={self.owner}", "-f", f"name={self.name}", "-F", f"number={self.pr}",
         ])
         data = json.loads(proc.stdout)["data"]
-        pr = data["repository"]["pullRequest"]
+        repo_node = data.get("repository") or {}
+        pr = repo_node.get("pullRequest")
+        if not pr:
+            fail(f"cannot read {self.repo}#{self.pr}")
         pr["viewer"] = data["viewer"]["login"]
         return pr
 
@@ -310,7 +335,7 @@ class Watcher:
         # Those are states, not errors: read the JSON and ignore the exit code.
         proc = gh(["pr", "checks", str(self.pr), "-R", self.repo, "--json", "name,bucket,link,description"], allow=(0, 1, 8))
         if not proc.stdout.strip():
-            if "no checks reported" in proc.stderr:
+            if "no checks reported" in proc.stderr.lower():
                 return {}
             raise GhError(proc.stderr.strip() or f"gh pr checks exited {proc.returncode}", False)
         checks: dict[str, Json] = {}
@@ -319,6 +344,46 @@ class Watcher:
             if current is None or RANK.get(row["bucket"], 2) > RANK.get(current["bucket"], 2):
                 checks[row["name"]] = row
         return checks
+
+    def active_check_suites(self, head: str) -> int:
+        """Count queued or in-progress check suites when no check runs have appeared yet."""
+        try:
+            raw = gh([
+                "api",
+                f"repos/{self.repo}/commits/{head}/check-suites",
+                "--jq",
+                '[.check_suites[]? | select(.status != "completed")] | length',
+            ]).stdout.strip()
+            return int(raw or "0")
+        except (GhError, ValueError):
+            return 0
+
+    def detect_gating_bot(self, checks: dict[str, Json], comments: list[Json], reviews: list[Json]) -> bool:
+        """Check whether this PR or recent PRs in the repo use any gating review bot."""
+        if any(bot_name(name) in GATING_BOTS for name in checks):
+            self.repo_has_gating_bot = True
+            return True
+        if any(bot_name(who(node)[0]) in GATING_BOTS for node in (*comments, *reviews)):
+            self.repo_has_gating_bot = True
+            return True
+        if self.repo_has_gating_bot is not None:
+            return self.repo_has_gating_bot
+        try:
+            proc = gh([
+                "api", "graphql", "-f", f"query={RECENT_BOTS_QUERY}",
+                "-f", f"owner={self.owner}", "-f", f"name={self.name}",
+            ])
+            prs = (((json.loads(proc.stdout).get("data") or {}).get("repository") or {}).get("pullRequests") or {}).get("nodes") or []
+            seen = any(
+                bot_name(who(item)[0]) in GATING_BOTS
+                for pr_node in prs
+                for group in ("comments", "reviews")
+                for item in ((pr_node.get(group) or {}).get("nodes") or [])
+            )
+            self.repo_has_gating_bot = seen
+        except (GhError, ValueError):
+            self.repo_has_gating_bot = False
+        return self.repo_has_gating_bot
 
     def base_overlap(self, head: str, old: str, new: str) -> list[str]:
         """Files this PR touches that the new base commits also touch."""
@@ -351,8 +416,8 @@ class Watcher:
         base = pr["baseRefName"]
         if self.required is None:
             self.required = required_checks(self.repo, base)
-            gate = ", ".join(sorted(self.required)) or "none set, so every CI check gates"
-            log(f"watching {self.repo}#{self.pr} until {self.until}; required checks: {gate}")
+            gate_desc = ", ".join(sorted(self.required)) or "none set, so every CI check gates"
+            log(f"watching {self.repo}#{self.pr} until {self.until}; required checks: {gate_desc}")
         checks = self.fetch_checks()
         head = pr["headRefOid"]
         short = head[:7]
@@ -377,13 +442,17 @@ class Watcher:
                 fail_lines.append(f"{label} failed: {name} {link}")
                 self.emit(f"fail:{head}:{name}:{link}", fail_lines[-1])
         watched = {name: c for name, c in checks.items() if bot_name(name) not in ADVISORY_BOTS}
-        gate_done = bool(gate) and all(bucket(n) != "pending" for n in gate)
-        all_done = gate_done and all(c["bucket"] != "pending" for c in watched.values())
         # Checks appear a few seconds after a push. Two identical polls in a row
         # guard against calling a half-registered set of checks finished.
         snapshot = sorted((name, c["bucket"]) for name, c in watched.items())
         stable = snapshot == self.prev_snapshot
         self.prev_snapshot = snapshot
+
+        if gate:
+            gate_done = all(bucket(n) != "pending" for n in gate)
+        else:
+            gate_done = stable and self.active_check_suites(head) == 0
+        all_done = gate_done and all(c["bucket"] != "pending" for c in watched.values())
         green = gate_done and stable and not fail_lines
 
         # People and bots talking. Edits are never events.
@@ -392,13 +461,29 @@ class Watcher:
             if login in mine or bot_name(login) or (is_bot and any(b in login for b in STATUS_BOTS)):
                 continue
             self.emit(f"c:{comment['id']}", f"comment from {login}: {snippet(comment['body'])} {comment['url']}")
+
+        latest_human_reviews: dict[str, Json] = {}
         for review in reviews:
             login, is_bot = who(review)
             if login in mine or is_bot:
                 continue
+            if review["state"] in ("APPROVED", "CHANGES_REQUESTED", "DISMISSED"):
+                latest_human_reviews[login] = review
             if review["state"] in ("APPROVED", "CHANGES_REQUESTED") or review["body"].strip():
                 state = review["state"].lower().replace("_", " ")
                 self.emit(f"c:{review['id']}", f"review from {login} ({state}): {snippet(review['body'])} {review['url']}")
+
+        head_changes_requested = [
+            (login, r["url"])
+            for login, r in sorted(latest_human_reviews.items())
+            if r["state"] == "CHANGES_REQUESTED" and (r.get("commit") or {}).get("oid") == head
+        ]
+        stale_changes_requested = [
+            login
+            for login, r in sorted(latest_human_reviews.items())
+            if r["state"] == "CHANGES_REQUESTED" and (r.get("commit") or {}).get("oid") != head
+        ]
+
         unresolved: list[str] = []
         for thread in threads:
             nodes = thread["comments"]["nodes"]
@@ -417,6 +502,7 @@ class Watcher:
         # summary names the head.
         bot_status: dict[str, str] = {}
         reviewed: list[str] = []
+        gating_check_pending = False
         for bot in GATING_BOTS + ADVISORY_BOTS:
             own_checks = {name: c for name, c in checks.items() if bot_name(name) == bot}
             summaries = [c for c in comments if bot_name(who(c)[0]) == bot]
@@ -424,6 +510,8 @@ class Watcher:
             on_head = any((r.get("commit") or {}).get("oid") == head for r in own_reviews)
             if own_checks:
                 done = all(c["bucket"] != "pending" for c in own_checks.values())
+                if bot in GATING_BOTS and not done:
+                    gating_check_pending = True
             else:
                 done = on_head or any(short in s["body"] for s in summaries)
             seen = bool(own_checks or summaries or own_reviews)
@@ -434,7 +522,7 @@ class Watcher:
                 bot_status[bot] = f"{bot} {'done' if done else 'pending'}{' (advisory)' if bot in ADVISORY_BOTS else ''}"
             key = f"bot:{bot}:{head}"
             was_done = key in self.reported
-            if done:
+            if done and seen:
                 if bot in GATING_BOTS:
                     reviewed.append(bot)
                 failed = [name for name, c in own_checks.items() if c["bucket"] in FAILED]
@@ -451,6 +539,21 @@ class Watcher:
                     if was_done and old and old != new:
                         text = verdict(s["body"]) or snippet(s["body"])
                         self.emit(f"summary:{s['id']}:{new}", f"{bot} summary changed on {short}: {text} {s['url']}")
+
+        expect_gating_bot = self.detect_gating_bot(checks, comments, reviews)
+        if green and all_done:
+            if self.green_since is None or self.green_since[0] != head:
+                self.green_since = (head, time.monotonic())
+        else:
+            self.green_since = None
+
+        grace_elapsed = (
+            self.green_since is not None
+            and self.green_since[0] == head
+            and not gating_check_pending
+            and (time.monotonic() - self.green_since[1]) >= self.bot_grace
+        )
+        bots_satisfied = bool(reviewed) or not expect_gating_bot or grace_elapsed
 
         # Base branch and merge state.
         base_oid = ((pr.get("baseRef") or {}).get("target") or {}).get("oid")
@@ -479,32 +582,39 @@ class Watcher:
         for c in watched.values():
             counts[c["bucket"]] = counts.get(c["bucket"], 0) + 1
         failed_names = sorted(name for name, c in watched.items() if c["bucket"] in FAILED)
+        bot_summary = ", ".join(bot_status[b] for b in GATING_BOTS + ADVISORY_BOTS if b in bot_status)
+        if not bot_summary:
+            bot_summary = "no review bot activity yet" if expect_gating_bot else "no gating review bots configured"
         parts = [
-            ", ".join(f"{n} {b}" for b, n in sorted(counts.items()))
+            (", ".join(f"{n} {b}" for b, n in sorted(counts.items())) if counts else "0 checks")
             + (f" ({', '.join(failed_names)})" if failed_names else ""),
             f"required {sum(bucket(n) in ('pass', 'skipping') for n in self.required)}/{len(self.required)} green"
             if self.required
             else "",
-            ", ".join(bot_status[b] for b in GATING_BOTS + ADVISORY_BOTS if b in bot_status)
-            or "no Greptile or Macroscope yet",
+            bot_summary,
             f"{len(unresolved)} unresolved threads",
+            f"awaiting re-review from {', '.join(stale_changes_requested)}"
+            if stale_changes_requested or (pr.get("reviewDecision") == "CHANGES_REQUESTED" and not head_changes_requested)
+            else "",
             f"merge state {merge_state}",
         ]
         summary = "; ".join(p for p in parts if p)
         checks_key = f"checks:{head}"
 
-        # Decide whether to stop. A green or ready line carries the same summary
-        # as the checks line, so it marks that event as reported.
+        # Decide whether to stop.
         if self.until != "any-change":
             if merge_state == "DIRTY":
                 self.finish(1, [dirty_line])
             if fail_lines:
                 self.finish(1, fail_lines)
+            if head_changes_requested and self.until == "ready":
+                who_urls = ", ".join(f"{login} ({url})" for login, url in head_changes_requested)
+                self.finish(1, [f"changes requested on {short} by {who_urls}"])
             if green and self.until == "green":
                 self.reported.add(checks_key)
                 self.finish(0, [f"green on {short}: {summary}{self.behind(base, base_oid, head)}"])
-            # ready waits for Greptile or Macroscope, never for CodeRabbit.
-            if green and reviewed:
+            # ready waits for active gating review bots (never CodeRabbit), then verifies threads and base freshness.
+            if green and all_done and bots_satisfied:
                 if unresolved:
                     self.finish(1, [f"blocked by {len(unresolved)} unresolved threads on {short}: {' '.join(unresolved)}"])
                 if merge_state == "BEHIND":
@@ -532,21 +642,27 @@ class Watcher:
             else:
                 self.save()
                 if self.baseline:
-                    log(f"baseline recorded for {self.repo}#{self.pr}; reporting only new events")
+                    log(f"baseline recorded for {self.repo}#{self.pr}; reporting new events")
                 self.baseline = False
             time.sleep(self.interval)
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(prog="pr-wait", description="Watch a GitHub PR and print one line per real event.")
+    parser = argparse.ArgumentParser(prog="pr-wait", description="Watch a GitHub PR until ready or blocked.")
     parser.add_argument("pr", nargs="?", help="PR number or URL")
-    parser.add_argument("--repo", help="owner/name (default: from the URL or the current checkout)")
+    parser.add_argument("--repo", help="owner/name (default: URL, local origin remote, or gh repo view)")
     parser.add_argument("--until", choices=("green", "ready", "any-change"), default="ready")
     parser.add_argument("--interval", type=int, default=20, help="seconds between polls (default 20, min 5)")
+    parser.add_argument(
+        "--bot-grace",
+        type=int,
+        default=180,
+        help="seconds after green checks to wait for a comment-only review bot seen on recent PRs (default 180)",
+    )
     args = parser.parse_args()
     repo, pr = parse_target(args.pr, args.repo)
     _lock = lock(repo, pr)
-    Watcher(repo, pr, args.until, max(args.interval, 5)).run()
+    Watcher(repo, pr, args.until, max(args.interval, 5), args.bot_grace).run()
 
 
 if __name__ == "__main__":

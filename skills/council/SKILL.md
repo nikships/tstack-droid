@@ -1,42 +1,93 @@
 ---
 name: council
-description: Trigger this if the user says 'council'.
+description: Convene three flagship models from distinct providers to review or advise in parallel until they converge. Use when the user says "council".
+compatibility: droid
 ---
 
 # Council
 
-Before an audit, address outstanding PR comments, fix known issues, and run
-relevant checks. Give council the updated implementation; do not defer known
-fixes until reviews return. If the user wants to discard the implementation
-and explore new ideas, skip fixes to code being replaced.
+Before convening a council review, resolve outstanding PR comments, fix issues
+you already know about, and run covering checks so delegates audit your best
+implementation rather than known defects. Skip pre-fixes only when the user
+wants to discard the current implementation and explore replacement designs.
 
-Bring in three delegates to help with the user's request, usually for review
-or feedback. Use one strong model from each of three different providers, at
-high reasoning effort. If the user's instructions name council members, use
-those. Otherwise pick the latest flagship model from each provider, for
-example Claude Opus, GPT Sol, and Gemini Pro.
+## Roster
 
-In T3 Code, use `orchestrator_capabilities` to resolve the models, then
-`delegate_task` to start one delegate per model in parallel. Elsewhere, use
-the harness's subagent tools. If you cannot reach three providers, or a named
-member is unavailable, report it instead of substituting.
+Convene three delegates from **three distinct model providers** at `high`
+reasoning effort. Honor any council roster or `non-blocking` markers in
+`AGENTS.md` or the user's prompt. Otherwise pick the strongest runnable model
+from three separate providers (for example Anthropic `claude-opus-5-5`, OpenAI
+`gpt-6.1-sol`, and Google `gemini-3.1-pro-preview` / `gemini-4-carbon`, or xAI
+`grok-4.7`).
 
-Give each delegate the request and relevant context. For review or feedback,
-keep their work read-only. Collect their responses and summarize the useful
-findings, disagreements, and recommended next steps.
+If fewer than three providers are runnable, or a named council member cannot
+run, stop and report which model or provider is unavailable instead of silently
+substituting another.
 
-Do not wait idle. When a result arrives, check its findings against the code
-at once and decide what to fix while the other delegates run. Do not edit
-files while a delegate still reviews the same checkout. If the user's
-instructions mark a delegate as non-blocking, do not wait for it; treat a
-late result as feedback and do not record its score.
+## Running the delegates
 
-For a code review, ask each delegate for a score out of 10.
-Count each full review pass as one round.
-A fresh review after fixes starts a new round.
+Give every delegate the user's goal, base SHA, intent, check results, and
+read-only review instructions (forbidding file edits, commits, PR comments, and
+nested subagents). For code reviews, ask each delegate for a score out of 10.
 
-If the work ends in a pull request, put the results in the PR description.
-Put this section before the model and harness line at the end:
+### In Droid Office (`droid-office` MCP available)
+
+1. Check `office_whoami` if your role is unknown. Subagents cannot hire (`May hire: no`):
+   if you are a subagent, escalate via `team_report(question: true)` so your
+   lead runs the council rather than invoking CLI or `Task` subagents.
+2. Call `team_models` (`only: "available"`) once. Pick one flagship runnable
+   model from each of three distinct `provider` families, respecting
+   `Owner's note`, cooldowns, and subscription/DroidProxy quotas.
+3. Hire all three delegates in parallel via `team_hire` with `worktree: false`,
+   explicit `model`, and `effort: "high"` (when supported by that model).
+4. End your turn when `Wake the lead: on`, or call `team_wait` when wake notes
+   are off.
+
+### In standalone Droid (`DROID_OFFICE_WORKER_ID` unset)
+
+1. If `AGENTS.md` routes subagents through `rex-subagents` and `$REX_SESSION` is
+   set, open three read-only provider panes in parallel via `rex-subagents`.
+2. Otherwise, if three read-only custom droids in `.factory/droids/` or
+   `~/.factory/droids/` pin runnable models from three distinct providers,
+   launch all three in one message via `Task` (saving each `task_id` for
+   `resume`).
+3. Otherwise, inspect `droid exec --help` to confirm runnable models across
+   three providers, write the review brief to a temp file, and launch three
+   parallel background `Execute` jobs (`fireAndForget: true`) running read-only
+   `droid exec`:
+   ```bash
+   droid exec --cwd "<abs-repo>" -m <model-id> -r high -o json -f <brief-file>
+   ```
+   Save each returned `session_id` from JSON output for Round 2+ (`-s <session_id>`).
+
+## Acting on results and iterating
+
+Work incrementally as results arrive:
+
+- When one delegate finishes (`team_status` / `team_report_get` in Droid Office,
+  or background job wakeup in standalone Droid), verify its claims against the
+  code immediately and plan your fixes while remaining blocking delegates run.
+- Keep the shared checkout unedited while any delegate is still actively
+  reviewing that checkout.
+- If the user's instructions mark a delegate as non-blocking, proceed as soon as
+  all blocking delegates report; treat a late non-blocking reply as advisory
+  feedback and omit its score from the table.
+
+Once the round's active reviewers finish, synthesize agreements, disagreements,
+and next steps. Fight scope creep: fix real bugs and design flaws within the
+goal, push back on speculative bloat with evidence, re-run checks, and start a
+fresh round (via `team_message(workers: [...])`, `Task(resume: ...)`, or
+`droid exec -s <session_id>`) whenever you make behavior changes. Count each
+full review pass as one round and loop until all blocking delegates agree.
+
+In Droid Office, record `team_review` and `team_dismiss` on all three council
+subagents as soon as the council concludes.
+
+## Recording council scores
+
+When the work produces or updates a pull request, edit the PR description via
+`--body-file` (never post a separate PR comment for this) and place this
+section directly above the `Created with ...` attribution line:
 
 ```markdown
 ## Council review
@@ -45,18 +96,10 @@ Rounds: 2
 
 | Delegate | Round 1 | Round 2 |
 | --- | --- | --- |
-| Claude Opus | 7/10 | 9/10 |
-| GPT Sol | 8/10 | 10/10 |
-| Gemini Pro | 7/10 | 9/10 |
+| Claude Opus 5.5 | 7/10 | 9/10 |
+| GPT-6.1 Sol | 8/10 | 10/10 |
+| Gemini 3.1 Pro | 7/10 | 9/10 |
 ```
 
-If a delegate gives no score, write `no score`. Do not invent one.
-If the PR is open, edit the description. Do not post a comment for this.
-If there is no PR, put the same results in the final reply only.
-
-If you agree with their recommendations, make the changes and request a fresh
-review after. Continue this process until all delegates are satisfied with the
-outcome.
-
-Do not let repeated reviews result in scope creep. It is your job to fight to
-keep scope limited.
+Write `no score` when a delegate omits a score rather than inventing one. When
+there is no PR, include the same table in your final reply.
