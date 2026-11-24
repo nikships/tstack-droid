@@ -1,7 +1,6 @@
 ---
 name: modernize
 description: Rebase an older pull request onto its current base and decide whether it still belongs. Use when asked to modernize or rebase a stale PR.
-compatibility: droid
 ---
 
 # Modernize

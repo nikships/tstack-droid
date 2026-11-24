@@ -1,7 +1,6 @@
 ---
 name: takeover
 description: Finish someone else's pull request, branch, or agent session while preserving contributor credit. Use when asked to take over existing work.
-compatibility: droid
 ---
 
 # Takeover

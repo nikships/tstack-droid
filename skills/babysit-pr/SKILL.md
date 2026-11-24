@@ -1,7 +1,6 @@
 ---
 name: babysit-pr
 description: Watch a GitHub pull request through CI and review bots and fix real findings. Use when asked to babysit, watch, or monitor a PR until green or ready.
-compatibility: droid
 ---
 
 # Babysit PR

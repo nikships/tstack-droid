@@ -2,7 +2,6 @@
 name: leaving-pr-comments
 description: Format GitHub PR comments, review replies, and dismissal notes posted on the user's behalf. Use whenever posting a top-level PR comment, inline review comment, or review thread reply on GitHub.
 user-invocable: false
-compatibility: droid
 ---
 
 # Leaving PR Comments

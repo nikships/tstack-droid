@@ -1,7 +1,6 @@
 ---
 name: file-pr
 description: Open or update a concise pull request that leads with the problem. Use when asked to file, open, or create a PR.
-compatibility: droid
 ---
 
 # File PR

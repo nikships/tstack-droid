@@ -1,7 +1,6 @@
 ---
 name: full-send
 description: Drive a change autonomously end-to-end through proof, Sol review, PR filing, CI/bot babysitting, and merge. Trigger only when the user explicitly says "full send".
-compatibility: droid
 ---
 
 # Full Send

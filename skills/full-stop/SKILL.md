@@ -1,7 +1,6 @@
 ---
 name: full-stop
 description: Drive a change autonomously through proof, Sol review, PR filing, and CI/bot babysitting, then stop ready for the user to merge. Trigger when the user says "full stop", including a closing "Full stop.".
-compatibility: droid
 ---
 
 # Full Stop

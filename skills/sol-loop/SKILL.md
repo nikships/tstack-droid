@@ -1,7 +1,6 @@
 ---
 name: sol-loop
 description: Run an adversarial code-review loop with OpenAI GPT Sol until both agents agree. Use when the user says "sol loop" or asks for a Sol review loop.
-compatibility: droid
 ---
 
 # Sol Loop

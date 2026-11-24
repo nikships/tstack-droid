@@ -1,7 +1,6 @@
 ---
 name: council
 description: Convene three flagship models from distinct providers to review or advise in parallel until they converge. Use when the user says "council".
-compatibility: droid
 ---
 
 # Council
