@@ -3,179 +3,94 @@ name: sol-loop
 description: Run an adversarial code-review loop with OpenAI GPT Sol until both agents agree. Use when the user says "sol loop" or asks for a Sol review loop.
 ---
 
-# Sol Loop
+# sol-loop
 
-Run an adversarial code-review loop with OpenAI's GPT Sol before or after filing
-a pull request, applying the smallest changes that make the diff genuinely
-correct while pushing back against scope creep.
+Have a second model review your code in a loop before (or after) opening a PR.
+
+Make the smallest possible changes to satisfy the reviewer. Push back on scope
+creep. If the PR size starts to grow meaningfully from review changes, stop
+immediately.
+
+## Reviewer
+
+Use OpenAI's latest GPT Sol model, unless the user names another model. In
+Droid Office, resolve it with `team_models` and hire it with `team_hire`
+(`worktree: false`, `effort: "high"`); outside Droid Office, use a read-only
+custom droid or `droid exec -m <sol-id> -r high`. One reviewer at a time; it
+must not start subagents. If no Sol route can run, report the blocker; do not
+substitute another model.
 
 ## Budget
 
-- **Default**: 3 rounds total. Round 1 reviews the full scoped diff; Round 2+
-  checks only changed code and open findings.
-- **Extended (up to 5 rounds)**: only for security, permissions, auth, data
-  loss, or concurrency/state changes while an evidence-backed `blocker` or
-  `should` remains open, or when the user asks.
-- **Early exit**: stop as soon as a round returns `APPROVE` or only nits.
-  Declined nits, comment/doc/formatting-only edits, and deleting or trimming
-  low-value tests alone need no new round.
-- **Single reviewer**: run one Sol reviewer at a time, and instruct it never to
-  spawn subagents.
-- **Ledger**: track stable finding IDs (`S1`, `S2`, ...), severity, outcome, and
-  token/cost usage only when the runtime exposes it. Never guess usage.
+- Up to 3 rounds (up to 5 for security, auth, permissions, data loss, or
+  concurrency, or if the user asks).
+- Stop early if a round only has nits, or if your edits are only docs,
+  comments, formatting, or deleting redundant tests.
 
 ## 1. Scope
 
-Run `git status --short`. Preserve unrelated uncommitted changes without
-stashing, discarding, or sweeping them into the diff. Scope the review to the
-intended paths when they separate cleanly; otherwise stop and ask with
-`AskUser` (or `team_report(question: true)` for Droid Office subagents).
+Check `git status --short` and keep unrelated changes out of scope (stop and
+ask if they overlap). Find the base commit (`git merge-base HEAD
+origin/<base-branch>` after `git fetch origin`, or `HEAD` for uncommitted work
+only). Run the relevant checks before sending for review.
 
-Resolve the base commit after `git fetch origin`:
+## 2. Review brief
 
-- **Existing PR**: `gh pr view <n> --repo <owner>/<repo> --json baseRefName,headRefOid`.
-  Switch branches only when the working tree is clean and you are not on a
-  shared Droid Office floor checkout. Confirm `HEAD` matches the PR head or is
-  ahead only by this change. Base: `git merge-base HEAD origin/<baseRefName>`.
-- **Local branch**: in Droid Office, read `.droid-office/floor-branch.json` when
-  present to find `<base>`; otherwise use `origin/HEAD` (`origin/main`). Base:
-  `git merge-base HEAD origin/<base>` (or `HEAD` when no remote exists and only
-  uncommitted changes are in scope).
+Send this brief in round 1:
 
-Use one consistent diff command across every round (`git diff <base> [-- <paths>]`
-plus `git status --short` for untracked files in scope). Write a 1-2 sentence
-statement of intent and out-of-scope boundaries, and run covering checks first
-so you never hand Sol broken code. Include proof, user and repository test
-requirements, the repository's testing bar or fallback, and any pre-existing or
-missing checks in the brief.
+```
+Review only. Do not edit, commit, push, comment on PRs, or start subagents.
+Repo: <abs path>
+Base: <sha> (diff with `git diff <base> [-- <paths>]`, plus untracked files in `git status --short`)
+Intent: <1-2 sentences>
+Out of scope: <scope>
+Checks: <results; note missing or pre-failing>
 
-## 2. Start Sol
+Read surrounding code. Find real bugs, broken callers, or mismatches with intent.
+Skip style unless it hides a bug. Favor the smallest change.
+Flag unneeded code, guards, or low-value tests (say whether to delete, trim, or fold).
+Do not ask for tests on rare edge cases, UI polish, or nits. Only ask for a test if you name the realistic regression and why existing checks miss it.
 
-Never substitute a non-Sol model. If no Sol route can run, stop and report the
-blocker. Keep scoped files untouched while Sol is reviewing, and never treat a
-timeout, crash, or empty reply as approval.
-
-### In Droid Office (`droid-office` MCP available)
-
-1. Check `office_whoami` if your role is unknown. Subagents cannot hire (`May hire: no`):
-   if you are a subagent, ask your lead via `team_report(question: true)` to run
-   or hire the Sol review rather than calling CLI or `Task` subagents.
-2. Call `team_models` (`only: "available"`) once. Pick the latest runnable GPT
-   Sol model unless the user named a version, honoring `Owner's note`,
-   cooldowns, and subscription/DroidProxy quota (preferring a healthy
-   zero-credit route such as `custom:droidproxy:gpt-6.1-sol`, otherwise
-   `gpt-6.1-sol`).
-3. Call `team_hire` with `worktree: false`, `model: <sol-id>`, `effort: "high"`
-   (unless the user asked for another effort), and the Round 1 brief below.
-   Save the hired worker's name/ID.
-4. End your turn when `Wake the lead: on`, or call `team_wait` when wake notes
-   are off. Never poll in a `sleep` loop. When woken, read the full review with
-   `team_status` / `team_report_get`.
-
-### In standalone Droid (`DROID_OFFICE_WORKER_ID` unset)
-
-1. If `AGENTS.md` routes subagents through `rex-subagents` and `$REX_SESSION` is
-   set, launch one read-only Sol pane via `rex-subagents` and reuse that pane
-   for Round 2+.
-2. Otherwise, if a read-only custom droid in `.factory/droids/` or
-   `~/.factory/droids/` explicitly pins a runnable Sol `model:`, invoke it with
-   `Task` and save `task_id` for `resume`.
-3. Otherwise, inspect `droid exec --help` (and `~/.factory/settings.json` for
-   configured `custom:*sol*` routes) to pick the latest runnable Sol ID (for
-   example `custom:droidproxy:gpt-6.1-sol` or `gpt-6.1-sol`), write the brief
-   to a temp file, and run read-only `droid exec`:
-   ```bash
-   droid exec --cwd "<abs-repo>" -m <sol-id> -r high -o json -f <brief-file>
-   ```
-   `droid exec` with no `--auto` flag enforces read-only mode while allowing
-   `git diff`, `git status`, and file reads, and exits non-zero if `<sol-id>` is
-   unavailable. Save `session_id` (and `usage` if returned) from the JSON
-   output.
-
-### Round 1 brief
-
-```text
-Review only. Do not edit, commit, push, comment on PRs, or spawn subagents.
-Repo: <abs path> Base: <sha> Intent: <intent> Out of scope: <scope>
-Checks: <results> Proof: <evidence>
-Testing bar: <repo bar or fallback> Required tests: <user/repo requirements>
-See: git diff <base> [-- <paths>]; git status --short (read untracked files in scope).
-Read surrounding code. Find real bugs, broken callers, and mismatches with intent.
-Skip style unless it hides a bug. Hold to the smallest change. Flag extra code,
-guards, and low-value or redundant tests the intent does not need; suggest
-deleting, trimming, or folding them. Ask for a permanent test when required by
-the user or repo, or when it clears the repo's testing bar. Do not ask for
-permanent tests on rare cases, UI polish, or nits. When neither
-requires a test and the repo has no bar, ask only for a realistic user-facing
-regression that existing checks miss. For an optional test, name the regression
-and why existing checks miss it. Do not ask for one solely for rare cases, UI
-polish, or nits. Other paths, rare edge cases, minor perf, extra compatibility:
-nits unless the user or repo requires them.
-blocker = intended case wrong. should = real bug callers will hit, in intent. nit = rest.
-In Droid Office, finish with team_report containing this exact format:
+Severity: blocker (intent is broken), should (real bug callers will hit), nit (everything else).
+Reply format:
 VERDICT: APPROVE or CHANGES
-S1 [blocker|should|nit] <file>:<line> <claim>. Fix: <suggestion> (keep stable IDs)
+S1 [blocker|should|nit] <file>:<line> <issue>. Fix: <suggestion>
 ```
 
-## 3. Answer findings
+## 3. Handle findings
 
-Verify every claim and severity against the source yourself. Unless the user or
-repository requires them, reclassify other paths, rare cases, minor costs, and
-test requests below the repository's testing bar (or the fallback below) as
-`nit` regardless of the label Sol chose:
+Verify each finding and its severity yourself. Rare edge cases, other paths,
+or bare "add a test" asks are nits no matter how they are labeled.
 
-- **Agree**: make the smallest fix, preferring deletion or narrowing over new
-  locks, caches, helpers, or options. Prove the fix with a reproduction,
-  temporary test, or runtime check. Keep a permanent test if the user or
-  repository requires it. Otherwise, apply the repository's testing bar; if
-  there is no bar, keep it only for a realistic user-facing regression that
-  types, lint, and existing tests miss. Delete your temporary test after
-  verification if it does not qualify.
-- **Disagree**: state why with concrete evidence (`file:line`, test, command
-  output).
-- **Out of scope or nit**: decline in one line and record as a follow-up.
+- **Agree:** Make the smallest fix (prefer deleting or narrowing code over
+  adding helpers, caches, or options) and prove it works. Keep a permanent test
+  only if it clears the repo's testing bar.
+- **Disagree:** Reply with concrete evidence (`file:line`, test, or output).
+- **Nit or out of scope:** Decline in one line and note it as a follow-up.
 
-Update the ledger, re-run checks, and inspect `git diff --shortstat <base>`. If
-fixes bloated the diff, trim before continuing. If the PR size starts to grow
-meaningfully from review changes you cannot trim away, stop immediately and
-check with the user before making more changes. Never concede a bogus finding
-just to exit the loop.
+Re-run checks and `git diff --shortstat <base>`. If the PR grew meaningfully
+from review changes, stop immediately and check with the user before doing more.
 
-## 4. Next round
+## 4. Follow-up rounds
 
-Run another round only when budget remains and either a `blocker`/`should` stays
-open, behavior code changed, or no `APPROVE` covers the current behavior diff.
+Run another round only if a blocker or `should` is still open, or if behavior
+code changed after the last review.
 
-Send the follow-up brief (Round 1 context, the ledger with `fixed:` /
-`disagree:` / `declined:` + evidence, the full base diff command, and the delta
-since last round) to the **same** Sol reviewer:
+Send a fresh review task (or follow up the saved subagent) with the original
+brief, what you fixed or disputed (with evidence), and the diff since the last
+round. Ask the reviewer to check only open findings and changed code, and mark
+each old ID as `resolved` or `still open: <reason>`.
 
-- **Droid Office**: `team_message` (`worker: <sol-worker>`)
-- **Custom droid**: `Task` with `resume: <task_id>`
-- **`droid exec`**: `droid exec --cwd "<abs-repo>" -s <session_id> -m <sol-id> -r high -o json -f <followup-file>`
-- **Rex**: follow-up message in the Sol pane
+## 5. Finish
 
-Instruct Sol to inspect open IDs and changed code only, marking each prior ID
-`resolved` or `still open: <reason>`. If the reviewer died or errored, dismiss
-or stop it, confirm it exited, and start a fresh Sol seeded with the ledger.
+- **Approved:** No open blockers or `should` items on the current diff.
+- **Stuck or out of rounds:** Summarize both sides in 2-3 lines each and let
+  the user decide. Hitting the round limit is not approval.
 
-## 5. Stop, clean up, and ship
+Do not push during the loop. Push after approval only if asked. When pushing to
+a PR, add above the model blurb:
 
-In Droid Office, record `team_review` and `team_dismiss` on the Sol subagent as
-soon as the loop ends.
+`Reviewed with sol-loop: <N> rounds with <model display name>. Verdict: approved.`
 
-- **Agreed**: `APPROVE` on the current behavior diff, zero open `blocker` or
-  `should` items, and checks green.
-- **Stuck**: a finding stays disputed after two replies, or the round budget
-  ends. Budget exhaustion is not approval: summarize both sides in 2-3 lines
-  each via `AskUser` (or `team_report(question: true)` for subagents) so the
-  user decides.
-
-Push only when the user asked to push, file, or ship. When updating or filing a
-PR description (`--body-file`), add directly above the `Created with ...` line:
-
-`Reviewed with sol-loop: <N> rounds with <model>. Sol verdict: approved`
-
-Append `on <effort>` only when verified. Report the round count, model, what
-Sol changed, diff stat before/after, fixed vs declined items with reasons,
-verified usage (or state that usage was not exposed), and whether you pushed.
+Summarize: rounds, model used, diff size before/after, what changed, declined
+findings, usage if exposed (otherwise say not exposed), and whether you pushed.
