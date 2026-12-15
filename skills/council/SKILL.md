@@ -20,7 +20,7 @@ Subagents who cannot hire escalate via `team_report(question: true)`.
 
 For code reviews or `council N`, ask each delegate for a score out of 10. Tell
 them to flag low-value or redundant tests and not deduct points for missing
-permanent tests on narrow fixes or UI polish when proof is provided.
+permanent tests on narrow fixes or UI polish when proof is provided. Pass each delegate the goal, base SHA, intent, check results, and proof, and tell them to diff the exact checkout they were pointed at (`git -C "<abs path>"`).
 
 ## Running rounds
 

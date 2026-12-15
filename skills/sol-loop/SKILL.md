@@ -17,7 +17,7 @@ Use OpenAI's latest GPT Sol model, unless the user names another model. In
 Droid Office, resolve it with `team_models` and hire it with `team_hire`
 (`worktree: false`, `effort: "high"`); outside Droid Office, use a read-only
 custom droid or `droid exec -m <sol-id> -r high`. One reviewer at a time; it
-must not start subagents. If no Sol route can run, report the blocker; do not
+must not start subagents. Subagents who cannot hire escalate via `team_report(question: true)` for the lead to run or hire the review. If no Sol route can run, report the blocker; do not
 substitute another model.
 
 ## Budget
@@ -41,7 +41,7 @@ Send this brief in round 1:
 ```
 Review only. Do not edit, commit, push, comment on PRs, or start subagents.
 Repo: <abs path>
-Base: <sha> (diff with `git diff <base> [-- <paths>]`, plus untracked files in `git status --short`)
+Base: <sha> (diff with `git -C "<abs path>" diff <base> [-- <paths>]`, plus untracked files in `git -C "<abs path>" status --short`)
 Intent: <1-2 sentences>
 Out of scope: <scope>
 Checks: <results; note missing or pre-failing>
@@ -68,7 +68,7 @@ or bare "add a test" asks are nits no matter how they are labeled.
 - **Disagree:** Reply with concrete evidence (`file:line`, test, or output).
 - **Nit or out of scope:** Decline in one line and note it as a follow-up.
 
-Re-run checks and `git diff --shortstat <base>`. If the PR grew meaningfully
+Re-run checks and `git -C "<abs path>" diff --shortstat <base>`. If the PR grew meaningfully
 from review changes, stop immediately and check with the user before doing more.
 
 ## 4. Follow-up rounds

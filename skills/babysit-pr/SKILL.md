@@ -14,7 +14,9 @@ session. Only the session that owns the PR watches it. Review delegates
 (`sol-loop`, `council`) never watch PRs. Before handing off, asking the
 user, or stopping early, stop a still-running `pr-wait` (`TaskStop` or
 `kill <pid>`). If a wake needs no action, end your turn silently (never post
-"still waiting").
+"still waiting"); Droid Office subagents instead call
+`team_report(progress: true)` naming the PR and head SHA before ending the turn
+while `pr-wait` runs.
 
 ```bash
 pr-wait <pr> [--repo owner/name] [--until ready|green|any-change]
