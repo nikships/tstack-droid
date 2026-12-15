@@ -17,9 +17,7 @@ branch conventions, Asks inbox routing, and Whiteboard artifacts) and standalone
 | `council` | `"council"` / `/council` | Convenes three flagship models from distinct providers in parallel and iterates until they converge, recording round scores in the PR description. |
 | `sol-loop` | `"sol loop"` / `/sol-loop` | Runs a bounded, anti-scope-creep adversarial review loop with OpenAI GPT Sol until both agents agree. |
 | `file-pr` | `"file a PR"` / `/file-pr` | Opens or updates a concise, problem-first pull request using `--body-file` and fork-safe target resolution. |
-| `takeover` | `"take over"` / `/takeover` | Finishes someone else's PR, branch, Droid session, or Droid Office worker handoff while preserving human contributor credit. |
 | `babysit-pr` | `"babysit"` / `/babysit-pr` | Watches a PR asynchronously with `pr-wait` (`fireAndForget: true`) across CI, Greptile, Macroscope, Factory Droid Review, and human reviews, fixing real findings. |
-| `modernize` | `"modernize"` / `/modernize` | Audits an older PR against base-branch drift (`MODERNIZE`, `REWORK`, or `CLOSE`) and rebases cleanly in an isolated worktree. |
 | `leaving-pr-comments` | *(automatic)* | Formats agent-authored GitHub PR comments and review thread replies (`user-invocable: false`). |
 
 ### Skill composition
@@ -28,8 +26,7 @@ Install the full folder when using composite workflows:
 
 - `full-send` calls `sol-loop`, `file-pr`, `babysit-pr`, and `leaving-pr-comments`.
 - `full-stop` builds on `full-send`.
-- `takeover` calls `modernize`, `file-pr`, `babysit-pr`, and `leaving-pr-comments`.
-- `file-pr`, `babysit-pr`, and `modernize` use `leaving-pr-comments`.
+- `file-pr` and `babysit-pr` use `leaving-pr-comments`.
 
 ## How it maps to Droid & Droid Office
 
